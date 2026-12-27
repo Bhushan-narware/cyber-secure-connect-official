@@ -4,17 +4,43 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
+/* ---------- load .env file if present (zero dependencies) ---------- */
+(function loadEnv() {
+  const envPath = path.join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq === -1) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      // Strip inline comments for unquoted values
+      if (!val.startsWith('"') && !val.startsWith("'")) {
+        const hashIdx = val.indexOf(' #');
+        if (hashIdx !== -1) val = val.slice(0, hashIdx).trim();
+      }
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (key && !(key in process.env)) {
+        process.env[key] = val;
+      }
+    }
+  } catch (e) {
+    console.error('Could not read .env file:', e.message);
+  }
+})();
+
 /* ===================================================================
-   🔒 SECRET HIDDEN ADMIN CONFIGURATION (Full Lockdown)
+   ENVIRONMENT-DRIVEN CONFIGURATION (No hardcoded credentials/paths)
    =================================================================== */
-const PORT = process.env.PORT || 3000;
-
-// 1. Secret Hidden Path (Kisi ko pata nahi chalega, /admin par 404 aayega)
-const ADMIN_PATH = process.env.ADMIN_PATH || '/sc-private-access';
-
-// 2. Personal Private Credentials
-const HARDCODED_USER = process.env.ADMIN_USER || 'bhushan';
-const HARDCODED_PASSWORD = process.env.ADMIN_PASSWORD || 'Bhushan@Secure2026';
+const PORT = parseInt(process.env.PORT || '3000', 10);
+const ADMIN_PATH = (process.env.ADMIN_PATH || '/admin-portal').trim();
+const ENV_ADMIN_USER = (process.env.ADMIN_USER || 'admin').trim();
+const ENV_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 
 // Storage paths
 const defaultData = process.env.VERCEL ? '/tmp/data' : path.join(__dirname, 'data');
@@ -22,154 +48,112 @@ const DATA = path.resolve(process.env.DATA_DIR || defaultData);
 try { fs.mkdirSync(DATA, { recursive: true }); } catch (e) {}
 
 const file = n => path.join(DATA, n);
-const load = (n, d) => { 
-  try { 
+const load = (n, d) => {
+  try {
     if (fs.existsSync(file(n))) return JSON.parse(fs.readFileSync(file(n), 'utf8'));
     const bundled = path.join(__dirname, 'data', n);
     if (fs.existsSync(bundled)) return JSON.parse(fs.readFileSync(bundled, 'utf8'));
-    return d; 
-  } catch { 
-    return d; 
-  } 
+    return d;
+  } catch {
+    return d;
+  }
 };
-const save = (n, v) => { 
-  try { 
-    const t = file(n) + '.tmp'; 
-    fs.writeFileSync(t, JSON.stringify(v, null, 1)); 
-    try { fs.renameSync(t, file(n)); } catch (reErr) { fs.writeFileSync(file(n), JSON.stringify(v, null, 1)); } 
+const save = (n, v) => {
+  const payload = JSON.stringify(v, null, 1);
+  try {
+    const t = file(n) + '.tmp';
+    fs.writeFileSync(t, payload, 'utf8');
+    try { fs.renameSync(t, file(n)); } catch (reErr) { fs.writeFileSync(file(n), payload, 'utf8'); }
   } catch (e) {
     // Fail-safe for read-only serverless filesystems
   }
   try {
     const localDir = path.join(__dirname, 'data');
     if (localDir !== DATA && fs.existsSync(localDir)) {
-      const localFile = path.join(localDir, n);
-      fs.writeFileSync(localFile, JSON.stringify(v, null, 1));
+      fs.writeFileSync(path.join(localDir, n), payload, 'utf8');
     }
   } catch (e) {}
 };
 
-/* ---------- public page template + site content ---------- */
-let tpl = '';
-let adminHtml = '';
-try {
-  tpl = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
-} catch (e) {
-  console.error('Could not load index.html:', e.message);
-}
-try {
-  adminHtml = fs.readFileSync(path.join(__dirname, 'public', 'admin.html'), 'utf8');
-} catch (e) {
-  console.error('Could not load admin.html:', e.message);
-}
+/* ---------- public page template + site content (from data/site.json) ---------- */
 const getIndexHtml = () => {
-  try { return fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8'); } catch (e) { return tpl; }
+  try { return fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8'); } catch (e) { return ''; }
 };
 const getAdminHtml = () => {
-  try { return fs.readFileSync(path.join(__dirname, 'public', 'admin.html'), 'utf8'); } catch (e) { return adminHtml; }
+  try { return fs.readFileSync(path.join(__dirname, 'public', 'admin.html'), 'utf8'); } catch (e) { return ''; }
 };
 
 const re = /(<script type="application\/json" id="site-data">)([\s\S]*?)(<\/script>)/;
-const m = tpl.match(re);
-const defaultSite = m ? JSON.parse(m[2]) : {};
-let site = load('site.json', defaultSite);
-if (!site) site = defaultSite;
+
+const emptySite = {
+  brand: '',
+  tagline: '',
+  phone: '',
+  whatsapp: '',
+  email: '',
+  address: '',
+  hours: '',
+  banner: '',
+  wallpapers: {},
+  wallpaperOpacity: {},
+  ads: { enabled: false, items: [] },
+  feedbacks: [],
+  reel: {},
+  hero: { eyebrow: '', title: '', text: '', deliverables: [] },
+  about: { eyebrow: '', title: '', text: '', facts: [] },
+  approach: { eyebrow: '', title: '', steps: [] },
+  cta: { title: '', text: '', btn: '' },
+  tags: [],
+  faqs: [],
+  services: {}
+};
+
+let site = load('site.json', emptySite);
+if (!site || typeof site !== 'object') site = emptySite;
+
+// Ensure minimal structural containers exist without injecting hardcoded sample data
+site.wallpapers = site.wallpapers || {};
+site.wallpaperOpacity = site.wallpaperOpacity || {};
+site.ads = site.ads || { enabled: false, items: [] };
+site.feedbacks = Array.isArray(site.feedbacks) ? site.feedbacks : [];
+site.reel = site.reel || {};
 
 const persistSiteData = (newSite) => {
   site = newSite;
   save('site.json', site);
-
-  const safeJson = JSON.stringify(site).replace(/</g, '\\u003c');
-  const targetDirs = [
-    __dirname,
-    path.resolve('C:/Users/bhush/Desktop/secure-connect'),
-    path.resolve('C:/Users/bhush/.gemini/antigravity/scratch/secure-connect')
-  ];
-
-  const seen = new Set();
-  for (const dir of targetDirs) {
-    if (!dir || seen.has(dir)) continue;
-    seen.add(dir);
-    try {
-      if (fs.existsSync(dir)) {
-        const dDir = path.join(dir, 'data');
-        if (!fs.existsSync(dDir)) fs.mkdirSync(dDir, { recursive: true });
-        fs.writeFileSync(path.join(dDir, 'site.json'), JSON.stringify(site, null, 1), 'utf8');
-
-        const idxPath = path.join(dir, 'public', 'index.html');
-        if (fs.existsSync(idxPath)) {
-          let html = fs.readFileSync(idxPath, 'utf8');
-          if (re.test(html)) {
-            const updated = html.replace(re, (_, a, __, c) => a + safeJson + c);
-            fs.writeFileSync(idxPath, updated, 'utf8');
-            if (dir === __dirname) {
-              tpl = updated;
-            }
-          }
-        }
-      }
-    } catch (err) {
-      console.error('Sync error for ' + dir + ':', err.message);
-    }
-  }
-};
-
-
-// Default Wallpapers, Feedbacks, and Reel if not present
-site.wallpapers = site.wallpapers || { hero: '', about: '', services: '', process: '', frameworks: '', feedback: '', faq: '', cta: '', contact: '', ads: '' };
-site.ads = site.ads || {
-  enabled: true,
-  autoRotate: true,
-  interval: 4,
-  badge: 'EXCLUSIVE DEAL',
-  title: 'Special Cyber Security & Fraud Investigation Offer',
-  text: 'Comprehensive Penetration Testing, VAPT audits, and lawful Digital Forensics reporting with actionable fixes.',
-  btnText: 'Claim Deal Now',
-  link: '#contact',
-  image: '',
-  html: '',
-  items: [
-    { badge: 'EXCLUSIVE DEAL', title: 'Special Cyber Security & Fraud Investigation Offer', text: 'Comprehensive Penetration Testing, VAPT audits, and lawful Digital Forensics reporting with actionable fixes.', btnText: 'Claim Deal Now', link: '#contact', image: '', html: '' },
-    { badge: 'LIMITED TIME', title: 'Free Digital Forensics & Investigation Case Assessment', text: 'Discreet and lawful advisory for corporate fraud, device evidence recovery, and defensible court reporting.', btnText: 'Book Consultation', link: '#contact', image: '', html: '' },
-    { badge: 'FEATURED AUDIT', title: 'Cloud Security & ISO 27001 / SOC 2 Compliance Audit', text: 'Get audit-ready in 30 days with comprehensive gap analysis, actionable remediations, and expert support.', btnText: 'Get Protected', link: '#services', image: '', html: '' }
-  ]
-};
-site.wallpaperOpacity = site.wallpaperOpacity || { hero: 80, about: 80, services: 80, process: 80, frameworks: 80, feedback: 80, faq: 80, cta: 80, contact: 80, ads: 80 };
-site.feedbacks = Array.isArray(site.feedbacks) ? site.feedbacks : [
-  { name: 'Aman Singhal', role: 'Head of IT, SecureFin', rating: 5, text: 'Secure-Connect conducted our annual VAPT audit. They identified critical security flaws and guided us through remediations seamlessly. Exceptional reporting!', avatar: '' },
-  { name: 'Pooja Kulkarni', role: 'Co-Founder, DataStream', rating: 5, text: 'We consulted Secure-Connect for ISO 27001 readiness. The clarity in documentation and security audits made our compliance 100% stress-free.', avatar: '' },
-  { name: 'Vikram Mehta', role: 'Corporate Legal Counsel', rating: 5, text: 'Handled our digital forensics case with strict chain-of-custody. The technical report was rock-solid in legal proceedings. Highly discreet.', avatar: '' }
-];
-site.reel = site.reel || {
-  title: 'Client Experience & Security Review',
-  subtitle: 'Watch how Secure-Connect helped prevent a major enterprise cyber intrusion.',
-  author: 'Rohit Bansal · Director of IT Infrastructure',
-  videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-  posterUrl: 'https://images.unsplash.com/photo-1550751827-4bd374c3f58b?auto=format&fit=crop&w=700&q=80',
-  stats: '4.9 ★ Rating · 100+ Audits Completed'
 };
 
 let enquiries = load('enquiries.json', []);
+if (!Array.isArray(enquiries)) enquiries = [];
 
-/* ---------- admin credentials (scrypt + hardcoded fallback) ---------- */
-const hash = (pw, salt) => crypto.scryptSync(pw, salt, 64).toString('hex');
+/* ---------- admin credentials (scrypt hash in data/admin.json only) ---------- */
+const hash = (pw, salt) => crypto.scryptSync(String(pw), salt, 64).toString('hex');
+const isValidHexHash = (h) => typeof h === 'string' && /^[0-9a-f]{128}$/i.test(h);
+
 let admin = load('admin.json', null);
-if (!admin) {
+if (!admin || !admin.user || !admin.salt || !isValidHexHash(admin.hash)) {
+  const initialPw = ENV_ADMIN_PASSWORD || crypto.randomBytes(12).toString('base64url');
   const salt = crypto.randomBytes(16).toString('hex');
-  admin = { user: HARDCODED_USER, salt, hash: hash(HARDCODED_PASSWORD, salt) };
+  admin = {
+    user: (admin && admin.user) ? admin.user : ENV_ADMIN_USER,
+    salt,
+    hash: hash(initialPw, salt)
+  };
   save('admin.json', admin);
+  if (!ENV_ADMIN_PASSWORD) {
+    console.warn(`[WARN] ADMIN_PASSWORD not set in .env. Generated temporary admin password: ${initialPw}`);
+  }
 }
 
 const checkPw = (pw) => {
-  if (String(pw) === HARDCODED_PASSWORD) return true;
-  if (admin && admin.salt && admin.hash) {
-    try {
-      const a = Buffer.from(hash(String(pw), admin.salt), 'hex');
-      const b = Buffer.from(admin.hash, 'hex');
-      if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
-    } catch (e) {}
+  if (!admin || !admin.salt || !isValidHexHash(admin.hash)) return false;
+  try {
+    const a = Buffer.from(hash(String(pw), admin.salt), 'hex');
+    const b = Buffer.from(admin.hash, 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch (e) {
+    return false;
   }
-  return false;
 };
 
 /* ---------- sessions, rate limits, live stream ---------- */
@@ -182,10 +166,10 @@ function limited(key, max, ms) {
   arr.push(now); hits.set(key, arr); return arr.length > max;
 }
 
-setInterval(() => { 
-  const n = Date.now(); 
-  for (const [k, e] of sessions) if (e < n) sessions.delete(k); 
-  for (const [k, a] of hits) if (!a.some(t => n - t < 3600e3)) hits.delete(k); 
+setInterval(() => {
+  const n = Date.now();
+  for (const [k, e] of sessions) if (e < n) sessions.delete(k);
+  for (const [k, a] of hits) if (!a.some(t => n - t < 3600e3)) hits.delete(k);
 }, 600e3).unref();
 
 const cookie = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(p => p[0]).map(p => [p[0], p.slice(1).join('=')]));
@@ -193,7 +177,7 @@ const isAdmin = req => { const t = cookie(req).sc_sid; return !!t && (sessions.g
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false);
 
 app.use((req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin' });
@@ -214,53 +198,44 @@ app.use((req, res, next) => {
   next();
 });
 
+const noCache = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+  'Pragma': 'no-cache',
+  'Expires': '0'
+};
 const need = (req, res, next) => isAdmin(req) ? next() : res.status(401).json({ error: 'login required' });
 const str = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
 
 /* ---------- pages ---------- */
 app.get('/', (req, res) => {
-  res.set({
-    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-    'Pragma': 'no-cache',
-    'Expires': '0'
-  });
+  res.set(noCache);
   const currentHtml = getIndexHtml();
-  res.type('html').send(currentHtml.replace(re, (_, a, __, c) => a + JSON.stringify(site).replace(/</g, '\\u003c') + c));
+  const safeJson = JSON.stringify(site).replace(/</g, '\\u003c');
+  res.type('html').send(currentHtml.replace(re, (_, a, __, c) => a + safeJson + c).replace(/__ADMIN_PATH__/g, ADMIN_PATH));
 });
 
 // Dedicated API endpoints for site content (Always fresh & uncached)
 app.get('/api/site', (req, res) => {
-  res.set({
-    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-    'Pragma': 'no-cache',
-    'Expires': '0'
-  });
+  res.set(noCache);
   res.json(site);
 });
 
 app.get('/api/admin/site', need, (req, res) => {
-  res.set({
-    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-    'Pragma': 'no-cache',
-    'Expires': '0'
-  });
+  res.set(noCache);
   res.json(site);
 });
 
-// ❌ /admin route is BLOCKED completely (Shows standard 404 Not Found)
-app.get('/admin', (req, res) => {
-  res.status(404).type('text/plain').send('Cannot GET /admin');
-});
+// Block default /admin route when ADMIN_PATH is customized
+if (ADMIN_PATH !== '/admin') {
+  app.get('/admin', (req, res) => {
+    res.status(404).type('text/plain').send('Cannot GET /admin');
+  });
+}
 
-// ✅ Secret Hidden Admin URL (Sirf aapko pata hai)
-app.get(ADMIN_PATH, (req, res) => { 
-  res.set({
-    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-    'Pragma': 'no-cache',
-    'Expires': '0',
-    'X-Robots-Tag': 'noindex, nofollow'
-  }); 
-  res.type('html').send(getAdminHtml()); 
+// Admin Panel route (configured via ADMIN_PATH in .env)
+app.get(ADMIN_PATH, (req, res) => {
+  res.set({ ...noCache, 'X-Robots-Tag': 'noindex, nofollow' });
+  res.type('html').send(getAdminHtml());
 });
 
 /* ---------- public API ---------- */
@@ -275,24 +250,24 @@ app.post('/api/enquiry', (req, res) => {
   const name = str(b.name, 120);
   if (!name) return res.status(400).json({ error: 'Name is required' });
   const phone = str(b.phone, 40) || (b.pref === 'WhatsApp' ? 'Via WhatsApp' : (str(b.email, 160) || 'Not specified'));
-  
+
   const item = {
-    id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), 
-    ts: Date.now(), 
-    status: 'new', 
+    id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
+    ts: Date.now(),
+    status: 'new',
     service,
-    name, 
-    phone, 
-    email: str(b.email, 160), 
-    org: str(b.org, 160), 
+    name,
+    phone,
+    email: str(b.email, 160),
+    org: str(b.org, 160),
     pref: str(b.pref, 40) || 'Website Form',
     fields: (Array.isArray(b.fields) ? b.fields : []).slice(0, 30).map(f => ({ l: str(f && f.l, 200), v: str(f && f.v, 2000) }))
   };
-  
-  enquiries.unshift(item); 
-  enquiries = enquiries.slice(0, 5000); 
+
+  enquiries.unshift(item);
+  enquiries = enquiries.slice(0, 5000);
   save('enquiries.json', enquiries);
-  
+
   for (const r of streams) {
     try { r.write('event: enquiry\ndata: ' + JSON.stringify(item) + '\n\n'); } catch (e) {}
   }
@@ -305,10 +280,10 @@ app.post('/api/feedback', (req, res) => {
   const name = str(b.name, 120);
   const text = str(b.text, 2000);
   if (!name || !text) return res.status(400).json({ error: 'Name and review text are required.' });
-  
+
   const rating = Math.max(1, Math.min(5, parseInt(b.rating, 10) || 5));
   const role = str(b.role, 140) || 'Verified Client';
-  
+
   const item = {
     id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
     name,
@@ -318,15 +293,15 @@ app.post('/api/feedback', (req, res) => {
     avatar: str(b.avatar, 300) || '',
     ts: Date.now()
   };
-  
+
   site.feedbacks = Array.isArray(site.feedbacks) ? site.feedbacks : [];
   site.feedbacks.unshift(item);
   save('site.json', site);
-  
+
   for (const r of streams) {
     try { r.write('event: feedback\ndata: ' + JSON.stringify(item) + '\n\n'); } catch (e) {}
   }
-  
+
   res.json({ ok: true, item });
 });
 
@@ -336,31 +311,28 @@ app.post('/api/login', (req, res) => {
     return res.status(429).json({ error: 'Too many attempts. Access locked for 15 minutes.' });
   }
   const { username, password } = req.body || {};
-  
-  const currentAdminUser = (admin && admin.user) ? admin.user : HARDCODED_USER;
-  const okUser = String(username || '').trim().toLowerCase() === String(currentAdminUser).toLowerCase() ||
-                 String(username || '').trim().toLowerCase() === HARDCODED_USER.toLowerCase();
-                 
+  const okUser = String(username || '').trim().toLowerCase() === String(admin.user).toLowerCase();
+
   if (!(okUser && checkPw(password || ''))) {
     return res.status(401).json({ error: 'Wrong username or password.' });
   }
-  
-  const t = crypto.randomBytes(32).toString('hex'); 
+
+  const t = crypto.randomBytes(32).toString('hex');
   sessions.set(t, Date.now() + 12 * 3600e3);
-  
+
   const isSecure = (process.env.COOKIE_SECURE === '1') || (process.env.VERCEL === '1') || (req.headers['x-forwarded-proto'] === 'https');
   res.set('Set-Cookie', `sc_sid=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${12 * 3600}${isSecure ? '; Secure' : ''}`);
   res.json({ ok: true });
 });
 
-app.post('/api/logout', (req, res) => { 
-  sessions.delete(cookie(req).sc_sid); 
-  res.set('Set-Cookie', 'sc_sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'); 
-  res.json({ ok: true }); 
+app.post('/api/logout', (req, res) => {
+  sessions.delete(cookie(req).sc_sid);
+  res.set('Set-Cookie', 'sc_sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+  res.json({ ok: true });
 });
 
 app.get('/api/admin/me', need, (req, res) => {
-  res.json({ ok: true, user: admin ? admin.user : HARDCODED_USER });
+  res.json({ ok: true, user: admin.user });
 });
 
 app.get('/api/admin/enquiries', need, (req, res) => {
@@ -371,8 +343,8 @@ app.post('/api/admin/status', need, (req, res) => {
   const { id, status } = req.body || {};
   const it = enquiries.find(e => e.id === id);
   if (!it || !['new', 'read', 'progress', 'done', 'archived'].includes(status)) return res.status(400).json({ error: 'invalid' });
-  it.status = status; 
-  save('enquiries.json', enquiries); 
+  it.status = status;
+  save('enquiries.json', enquiries);
   res.json({ ok: true });
 });
 
@@ -382,24 +354,24 @@ app.put('/api/admin/site', need, (req, res) => {
     return res.status(400).json({ error: 'invalid site data' });
   }
   persistSiteData(b);
-  res.json({ ok: true, message: 'Saved and permanently synced to disk' });
+  res.json({ ok: true, message: 'Saved to data/site.json' });
 });
 
 app.post('/api/admin/password', need, (req, res) => {
   const { current, next } = req.body || {};
   if (!checkPw(current || '')) return res.status(401).json({ error: 'Current password is wrong.' });
   if (String(next || '').length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters.' });
-  
-  const salt = crypto.randomBytes(16).toString('hex'); 
-  admin = { user: (admin && admin.user) ? admin.user : HARDCODED_USER, salt, hash: hash(String(next), salt) }; 
+
+  const salt = crypto.randomBytes(16).toString('hex');
+  admin = { user: admin.user, salt, hash: hash(String(next), salt) };
   save('admin.json', admin);
-  sessions.clear(); 
+  sessions.clear();
   res.json({ ok: true });
 });
 
 app.get('/api/admin/stream', need, (req, res) => {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-  res.write('retry: 4000\n\n'); 
+  res.write('retry: 4000\n\n');
   streams.add(res);
   const hb = setInterval(() => {
     try { res.write(': ping\n\n'); } catch (e) {}
@@ -411,11 +383,10 @@ app.get('/api/admin/stream', need, (req, res) => {
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
     console.log(`\n==============================================`);
-    console.log(`🚀 Secure-Connect running at http://localhost:${PORT}`);
-    console.log(`🔒 Secret Admin: http://localhost:${PORT}${ADMIN_PATH}`);
-    console.log(`👤 Username:     ${HARDCODED_USER}`);
-    console.log(`🔑 Password:     ${HARDCODED_PASSWORD}`);
-    console.log(`❌ Public /admin: BLOCKED (404 Not Found)`);
+    console.log(`Secure-Connect running at http://localhost:${PORT}`);
+    console.log(`Admin Panel:   http://localhost:${PORT}${ADMIN_PATH}`);
+    console.log(`Credentials:   Loaded from .env / data/admin.json`);
+    console.log(`Site Data:     ${file('site.json')}`);
     console.log(`==============================================\n`);
   });
 }

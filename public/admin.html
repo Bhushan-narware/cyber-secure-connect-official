@@ -686,7 +686,7 @@ function renderSite(b){
     site=JSON.parse(JSON.stringify(D));
     draft=JSON.parse(JSON.stringify(D));
     msg.className='err ok';
-    msg.textContent='✓ Saved permanently! Changes are live on your website and saved to index.html & site.json.';
+    msg.textContent='✓ Saved permanently! Changes are live on your website and saved to data/site.json.';
     toast('✓ Changes permanently saved & published!');
   }
   catch(e){msg.className='err';msg.textContent='Could not save: '+e.message}
